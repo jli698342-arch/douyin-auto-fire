@@ -52,12 +52,20 @@ jobs:
               raise SystemExit("Invalid secret JSON; values are not displayed") from None
           if not isinstance(cookies, list) or not cookies:
               raise SystemExit("DOUYIN_COOKIE must be a nonempty JSON array")
+          usable_cookies = 0
           for item in cookies:
+              # Match app.browser._normalize_cookies: Cookie-Editor can
+              # export an empty-name artifact that the application ignores.
+              if isinstance(item, dict) and item.get("name") == "":
+                  continue
               if not isinstance(item, dict) or any(
                   not isinstance(item.get(key), str) or not item[key]
                   for key in ("name", "domain")
               ) or not isinstance(item.get("value"), str):
                   raise SystemExit("Invalid cookie structure; values are not displayed")
+              usable_cookies += 1
+          if not usable_cookies:
+              raise SystemExit("DOUYIN_COOKIE contains no usable cookies")
           if not isinstance(config, dict):
               raise SystemExit("DOUYIN_CONFIG must be a JSON object")
           friends, messages = config.get("friends"), config.get("messages")
