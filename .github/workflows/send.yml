@@ -6,7 +6,7 @@ on:
       dry_run:
         description: Only verify login and friends without sending
         type: boolean
-        default: false
+        default: true
   # 使用 GitHub Actions 的日程时把下面三行注释删掉；用外部 cron 不用管
   # schedule:
   #   - cron: "0 0 * * *"
@@ -23,24 +23,70 @@ jobs:
     permissions:
       contents: read
     env:
-      DOUYIN_COOKIE: ${{ secrets.DOUYIN_COOKIE }}
-      DOUYIN_CONFIG: ${{ secrets.DOUYIN_CONFIG }}
-      DINGTALK_WEBHOOK: ${{ secrets.DINGTALK_WEBHOOK }}
-      DINGTALK_SECRET: ${{ secrets.DINGTALK_SECRET }}
-      WEBHOOK_URL: ${{ secrets.WEBHOOK_URL }}
-      WEBHOOK_HEADERS: ${{ secrets.WEBHOOK_HEADERS }}
-      WEBHOOK_TEMPLATE: ${{ secrets.WEBHOOK_TEMPLATE }}
       HEADLESS: "true"
+      TRACE: "false"
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+      - name: Validate single-account secrets without displaying values
+        shell: bash
+        env:
+          DOUYIN_COOKIE: ${{ secrets.DOUYIN_COOKIE }}
+          DOUYIN_CONFIG: ${{ secrets.DOUYIN_CONFIG }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+
+          for name in ("DOUYIN_COOKIE", "DOUYIN_CONFIG"):
+              if not os.environ.get(name, "").strip():
+                  raise SystemExit(f"Missing required secret: {name}")
+          try:
+              cookies = json.loads(os.environ["DOUYIN_COOKIE"])
+              config = json.loads(os.environ["DOUYIN_CONFIG"])
+          except (ValueError, TypeError):
+              raise SystemExit("Invalid secret JSON; values are not displayed") from None
+          if not isinstance(cookies, list) or not cookies:
+              raise SystemExit("DOUYIN_COOKIE must be a nonempty JSON array")
+          for item in cookies:
+              if not isinstance(item, dict) or any(
+                  not isinstance(item.get(key), str) or not item[key]
+                  for key in ("name", "domain")
+              ) or not isinstance(item.get("value"), str):
+                  raise SystemExit("Invalid cookie structure; values are not displayed")
+          if not isinstance(config, dict):
+              raise SystemExit("DOUYIN_CONFIG must be a JSON object")
+          friends, messages = config.get("friends"), config.get("messages")
+          if not isinstance(friends, list) or len(friends) != 1 or not isinstance(friends[0], str) or not friends[0].strip():
+              raise SystemExit("Configure exactly one friend")
+          if "targets" in config or not isinstance(messages, list) or len(messages) != 1:
+              raise SystemExit("Use friends plus exactly one text message")
+          message = messages[0]
+          if not isinstance(message, dict) or message.get("type") != "text" or not isinstance(message.get("value"), str) or not message["value"].strip():
+              raise SystemExit("Configure one nonempty text message")
+          print("Secret JSON structure passed; no values displayed")
+          PY
       - run: pip install -r requirements.txt
       - run: python -m playwright install --with-deps chromium
       - name: Write protected configuration
         shell: bash
+        env:
+          DOUYIN_CONFIG: ${{ secrets.DOUYIN_CONFIG }}
         run: printf '%s' "$DOUYIN_CONFIG" > config.json
+      - name: Validate task using the project configuration loader
+        run: |
+          python - <<'PY'
+          from app.config import ConfigError, load_settings, load_task
+          try:
+              task = load_task(load_settings())
+          except ConfigError:
+              raise SystemExit("Invalid task schema; configuration values are not displayed") from None
+          print("Project configuration schema passed")
+          PY
       - name: Write multi-account configuration
         shell: bash
         env:
@@ -111,6 +157,8 @@ jobs:
           PY
       - name: Run
         shell: bash
+        env:
+          DOUYIN_COOKIE: ${{ secrets.DOUYIN_COOKIE }}
         run: |
           if [[ "${{ github.event_name }}" == "workflow_dispatch" && "${{ inputs.dry_run }}" == "true" ]]; then
             python run.py --dry-run
@@ -122,5 +170,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: douyin-failure-${{ github.run_id }}
-          path: artifacts/
+          path: |
+            artifacts/run.log
+            artifacts/result.json
           retention-days: 3
